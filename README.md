@@ -1,31 +1,109 @@
----
-title: Assignment 2 - Minzinc-Lite
-author: FIT2102 Programming Paradigms
-margin: 1inch
----
+# Syntaxia
 
-Please do not change the names of the functions defined in the Assignment.hs file. You may (and are highly encouraged) to implement your parsers **alongside** these pre-defined functions.
+A parser and constraint solver for **MiniZinc-Lite**, a small subset of the [MiniZinc](https://www.minizinc.org/) modelling language. It is written in Haskell, with a TypeScript web page for trying models in the browser.
 
-## Running the Code
+Give it a model like this:
 
 ```
-$ stack test
+int: n = 8;
+array[1..n] of var 1..n: q;
+
+constraint allDifferent(q);
+constraint allDifferent(i in 1..n)(q[i] + i);
+constraint allDifferent(i in 1..n)(q[i] - i);
+
+solve minimize q[1];
 ```
 
-This will generate the output files using the sample input MiniZinc files, by running your code.
+and it parses it, checks it, solves it by backtracking search and prints a solution:
 
-All example MiniZinc files are stored within `examples/inputs` and the output of your parser will be saved in `examples/output`.
+```
+[("q[1]",1),("q[2]",5),("q[3]",8),("q[4]",6),("q[5]",3),("q[6]",7),("q[7]",2),("q[8]",4)]
+```
 
-### My own tests
+## Features
 
-Besides the provided examples, I added 11 edge-case models (the files named
-`edge_*.mzn` in `examples/inputs`). Each has an expected answer in
-`examples/expected_output/<name>.out`. A model with several correct answers
-lists all of them, one per line, and the test passes if the solver returns any
-of them. `stack test` runs all 22 models and prints
-`Matched an accepted solution for 22 of 22 example input(s).`
+- **Parser** built from small parser combinators (no parsing libraries).
+- **Declarations**: constants, integer variables with range or finite-set domains, and arrays of variables.
+- **Constraints**: comparisons, `sum`, `min`, `max`, `all`, `any` and `allDifferent`, each with a literal-list, array or generator form such as `all(i in 1..n)(...)`.
+- **Boolean connectives**: `not`, `/\`, `\/` and `->`, with the usual precedence.
+- **Goals**: `satisfy`, `minimize` and `maximize`.
+- **Backtracking solver** that evaluates under partial assignments and abandons a branch as soon as it breaks a constraint. `minimize` and `maximize` use branch and bound.
+- **Model checking**: duplicate names, use before declaration, empty ranges and similar mistakes are rejected, with the line and column shown (see below).
+- **Web page** for editing a model and seeing the solution, with a Save button that writes the solution to a file.
 
-| Model | What it checks |
+The grammar is in [`BNF.md`](BNF.md) and a short design write-up is in [`NOTES.md`](NOTES.md).
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `Haskell/src/Assignment.hs` | ADT, parser, validation and solver |
+| `Haskell/src/Parser.hs` | Parser combinators |
+| `Haskell/app/Main.hs` | Web server for the interactive page |
+| `Haskell/test/Spec.hs` | Test runner |
+| `Haskell/examples/` | Example models and their expected outputs |
+| `JS/` | Web page (TypeScript, RxJS, Vite) |
+| `BNF.md`, `NOTES.md` | Grammar and design notes |
+
+## Running it
+
+You need [Stack](https://docs.haskellstack.org/) for the Haskell side and Node.js for the web page.
+
+**Run the tests** (from the `Haskell` folder):
+
+```
+stack test
+```
+
+This solves every model in `examples/inputs` and compares the result with `examples/expected_output/<name>.out`. A model with several correct answers lists all of them, one per line, and the test passes if the solver returns any of them.
+
+**Run the interactive page.** In the `Haskell` folder:
+
+```
+stack run
+```
+
+Then, in a second terminal, in the `JS` folder:
+
+```
+npm i
+npm run dev
+```
+
+Type a model on the left of the page and the solution appears on the right. The **Save** button writes the solution to `solution_<time>.out` in the folder where `stack run` was started.
+
+## Error messages
+
+When a model is rejected, the page shows where the problem is and what it is:
+
+```
+Line 2, column 1: Duplicate identifier: x (near: var 1..3: x;)
+Line 2, column 1: Undefined identifier: y (near: constraint y = 1;)
+Line 1, column 1: Empty range (near: var 5..1: x;)
+Line 1, column 1: Invalid statement. Expected: var <domain>: <name>; (near: var 1..3 x;)
+Line 1, column 13: Missing solve directive. Expected: solve satisfy; or ... (at end of input)
+```
+
+## How it works
+
+```
+text -> miniZincParser -> ADT -> solveProblem -> [(name, value)]
+```
+
+- **One ADT for every macro.** `MacroArgs a` covers the literal, array and generator forms. The type parameter is `Expr` for `sum`, `min`, `max` and `allDifferent`, and `Constraint` for `all` and `any`, so the three forms are written once, not once per macro.
+- **`Eval` is a monad.** Evaluating under a partial assignment gives `Known`, `Unknown` (a variable has no value yet) or `Invalid` (division by zero, index out of bounds). The monad stops at the first `Unknown` or `Invalid`, so the evaluator needs no checks for those cases at every step.
+- **Early failure comes from `Unknown`.** Every constraint is evaluated at every node of the search. One that still needs an unassigned variable is `Unknown` and does not reject the assignment, so a partial assignment is abandoned as soon as it breaks a constraint.
+- **Boolean connectives reuse `combine`.** Because `Eval` has an `Unknown` value, it behaves like three-valued logic: `False /\ unknown` is already `False` and `True \/ unknown` is already `True`, so branches are abandoned as early as possible. `a -> b` is solved as `(not a) \/ b`.
+- **Branch and bound.** The solver keeps the best objective value found so far and abandons a branch when the best value it could still reach is no better (`minimiseBy`, `exprBounds`). `maximize e` is solved as `minimize -e`.
+- **The parser checks the model.** `validate` runs inside `miniZincParser`, so the solver only ever receives a valid ADT.
+- **Line and column errors.** `explainError` re-reads the model one statement at a time to find the first thing that is wrong, and `position` turns the unread input into a line and column.
+
+## Tests
+
+There are 22 example models: 11 general ones and 11 edge cases (`edge_*.mzn`). `stack test` prints `Matched an accepted solution for 22 of 22 example input(s).`
+
+| Edge case | What it checks |
 |---|---|
 | `edge_empty_generator` | `all(i in 5..1)(...)` has no elements, so it is true |
 | `edge_gen_out_of_bounds` | `q[i + 1]` goes past the end of the array, so there is no solution |
@@ -39,151 +117,4 @@ of them. `stack test` runs all 22 models and prints
 | `edge_whitespace` | extra spaces and newlines inside statements |
 | `edge_literal_macros` | the literal-list form of all six macros |
 
-`examples/edge_cases` holds models that are meant to be rejected (duplicate
-names, undefined names, an empty range, and so on). They are not run by
-`stack test`; they can be pasted into the web page to see the error messages.
-
-## Running the Interactive Page
-
-In the Haskell folder run:
-
-```
-$ stack run
-```
-
-In a separate terminal, in the javascript folder run:
-
-```
-$ npm i
-$ npm run dev
-```
-
-You can type in to the LHS of the webpage and inspect the generated solution.
-
-## Part C: Save button
-
-The **Save** button on the page asks the backend to solve the current model
-and write the solution to `solution_<currentTime>.out` in the folder where
-`stack run` was started (`Haskell/`). The file starts with a
-`-- Generated: <time>` comment, then one `name = value;` line per variable.
-The route is `/api/save` in `Haskell/app/Main.hs`, the file text is built by
-`solutionFile` and the time comes from `getTime` in
-`Haskell/src/Assignment.hs`. Saved files are listed in `.gitignore`.
-
-## Part E: Extensions
-
-I did four extensions.
-
-### 1. BNF for the language
-
-`BNF.md` (in the top folder) is the BNF for MiniZinc-Lite, in the same style
-as the week 9 JSON BNF. It also lists the extra rules that the parser checks
-after parsing (duplicate names, use before declaration, empty ranges, and so
-on).
-
-### 2. Error messages with line and column
-
-When a model is rejected, the page shows where the problem is and what it
-is, instead of just "parse error". For example:
-
-```
-Line 2, column 1: Duplicate identifier: x (near: var 1..3: x;)
-Line 2, column 1: Undefined identifier: y (near: constraint y = 1;)
-Line 1, column 1: Empty range (near: var 5..1: x;)
-Line 1, column 1: Invalid statement. Expected: var <domain>: <name>; (near: var 1..3 x;)
-Line 3, column 1: Unexpected text after the solve directive (near: var 1..2: y;)
-Line 1, column 13: Missing solve directive. Expected: solve satisfy; or ... (at end of input)
-```
-
-How it works, in `Haskell/src/Assignment.hs` (section "Error messages with
-line and column numbers"):
-
-- `parseModel` is the same parser as `miniZincParser`, but returns
-  `Either String ADT`. The message is shown on the page by `Main.hs` and
-  `JS/src/main.ts`.
-- `located` records the unread input at the start of each statement, so a
-  later check can say where in the text that statement began.
-- `position` turns "how much input is left" into a line and column.
-- `explainError` re-reads the model one statement at a time to find the first
-  thing that is wrong. A statement that does not parse is explained by
-  `badStatement`, using the word it starts with to say what it should look
-  like. A statement that parses but breaks a rule is reported by `validate`.
-
-`miniZincParser` itself is unchanged in type, so the tests still use it.
-
-### 3. Branch and bound for minimize and maximize
-
-The solver does not list every solution and then pick the best one. It keeps
-the best objective value found so far and abandons a branch as soon as the
-smallest objective it could still reach is no better (`minimiseBy`). The
-smallest and largest value of the objective is worked out from the values
-assigned so far and the domains of the unassigned variables (`exprBounds`).
-`maximize e` is solved as `minimize -e`. If no useful bound is known (powers,
-or a divisor that could be zero) nothing is pruned, so the answer is never
-changed, only found faster.
-
-### 4. Boolean connectives: not, /\, \/ and ->
-
-Constraints can be combined, for example:
-
-```
-constraint x > 1 /\ y > x \/ x = 5;
-constraint not (x = 2) -> y = 4;
-constraint all(i in 1..n)(q[i] > 0 /\ q[i] <= n);
-```
-
-(see `examples/inputs/connectives.mzn`). Precedence, loosest to tightest, is
-`->` (right-associative), `\/`, `/\`, then `not`; brackets can be used to
-group. The elements of `all` and `any` can be any constraint, not only a
-comparison. `BNF.md` is updated to match.
-
-How it works, in `Haskell/src/Assignment.hs`:
-
-- **ADT**: two new `Constraint` constructors, `Not c` and
-  `Connect Connective a b`, where `Connective` is `And | Or | Implies`. One
-  constructor with an operator argument is used (like `BinOp` for
-  arithmetic) so the three connectives do not repeat the same shape.
-- **Parser**: one function per precedence level (`implication`,
-  `disjunction`, `conjunction`, `negation`, `primary`). `chainl1`, which was
-  already used for `+` and `*`, builds the left-associative levels, and
-  `implication` uses the same trick as `power` for right associativity.
-  `keyword` makes `not` match only as a whole word, using the small lookahead
-  `wordEnd`, so a variable called `notes` still works.
-- **Solver**: `connect` combines the results of its two sides with `combine`,
-  which `all` and `any` already used. Because `Eval` has an `Unknown` value
-  (this is like three-valued logic), `False /\ unknown` is already `False`
-  and `True \/ unknown` is already `True`, so a branch is abandoned as early
-  as possible. `a -> b` is solved as `(not a) \/ b`. An invalid side (such as
-  a division by zero) still rejects the assignment.
-
-## Design decisions
-
-- **One ADT for every macro.** `MacroArgs a` covers the literal, array and
-  generator forms. The type parameter is `Expr` for `sum`, `min`, `max` and
-  `allDifferent`, and `Constraint` for `all` and `any`, so the three forms are
-  written once and not once per macro.
-- **`Eval` is a monad.** Evaluating under a partial assignment can give
-  `Known`, `Unknown` (a variable has no value yet) or `Invalid` (division by
-  zero, index out of bounds). The `Monad` instance stops at the first `Unknown`
-  or `Invalid`, so `eval` and `evalConstraint` are written without checking
-  for those cases at every step.
-- **Early failure comes from `Unknown`.** `search` evaluates every constraint
-  at every node. A constraint that still needs an unassigned variable is
-  `Unknown` and does not reject the assignment, so a broken partial
-  assignment is abandoned as soon as it breaks a constraint. This is simple
-  and correct, but it does not track which constraints became evaluable.
-- **The parser checks the model.** Duplicate names, use before declaration,
-  empty ranges and similar problems are found by `validate` inside
-  `miniZincParser`, so `solveProblem` only ever receives a valid ADT.
-
-## Notes
-
-- `NOTES.md` describes the pipeline, the ADT and the validation rules.
-- Declarations and constraints may be in any order, as long as every name is
-  declared before it is used.
-
-## AI statement
-
-Generative AI was used for part of this assignment and is cited in code
-comments, as the unit requires. See the "AI statement" comment at the top of
-`Haskell/src/Assignment.hs`, which lists what was generated and where.
+`Haskell/examples/edge_cases` holds models that should be rejected (duplicate names, undefined names, an empty range and so on). They are not run by `stack test`, but can be pasted into the web page to see the error messages.
